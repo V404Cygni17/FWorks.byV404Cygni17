@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paris fireworks show</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;color-scheme:dark}
+  canvas{display:block;position:fixed;inset:0;width:100%;height:100%;image-rendering:pixelated;touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id="sky" aria-label="Pixel fireworks over Paris. Tap or click to launch more."></canvas>
+<script>
+const cv = document.getElementById('sky');
+const ctx = cv.getContext('2d', { alpha: false });
+const city = document.createElement('canvas');
+const SPEED = 0.6;   // lower = slower
+const MAX = 500;     // particle limit (lower = faster)
+const COLORS = ['#ff4d5e','#ffd166','#4dd8ff','#b388ff','#6dff9c','#ffffff','#ff8fd0'];
+let WATER = 16, glows = [];
+let stars = [], time = 0;
+let W, H, GY, PX, sparks = [], rockets = [], wait = 0, last = 0;
+
+function box(g, x, y, w, h, c) {
+  g.fillStyle = c;
+  g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+}
+
+function resize() {
+  PX = Math.max(3, Math.round(Math.min(innerWidth, innerHeight) / 160)); // pixel block size
+  W = Math.ceil(innerWidth / PX); H = Math.ceil(innerHeight / PX);
+  for (const c of [cv, city]) { c.width = W; c.height = H; }
+  box(ctx, 0, 0, W, H, '#000');
+  WATER = Math.round(H * .2);
+  GY = H - WATER;                       // ground line above the river
+  stars = Array.from({ length: 60 }, () => [Math.random() * W | 0, Math.random() * GY * .7 | 0]);
+  drawCity(city.getContext('2d'));
+}
+
+function drawCity(g) {
+  // Rows of tiny houses, from far (dim, high up) to near
+  function row(base, seed, color, light) {
+    for (let x = 0, i = seed; x < W; i++) {
+      const w = 3 + (i * 7) % 4, h = 3 + (i * 11) % 5, top = GY - base - h;
+      box(g, x, top, w, h + base, color);
+      box(g, x + 1, top - 1, w - 2, 1, color);
+      if (i % 3 === 0) box(g, x + 1, top + 1, 1, 1, light);
+      if (i % 7 === 0) box(g, x + w - 2, top + 3, 1, 1, light);
+      x += w;
+    }
+  }
+  row(26, 57, '#070912', '#4a3d26');
+  row(20, 71, '#0a0c17', '#5c4b2c');
+  row(14, 3, '#0d101d', '#6e5a35');
+
+  // Small Sacré-Cœur on a low hill
+  const dx = Math.round(W * .2), dy = GY - 24;
+  [9,17,25,31,37].forEach((w, i) => box(g, dx - (w >> 1), dy + 3 + i * 2, w, 2, '#10142a'));
+  box(g, dx - 4, dy, 9, 3, '#9995ab');
+  [1,3,5,5].forEach((w, i) => box(g, dx - (w >> 1), dy - 4 + i, w, 1, '#bdb9cc'));
+  box(g, dx - 4, dy - 1, 2, 1, '#bdb9cc');
+  box(g, dx + 3, dy - 1, 2, 1, '#bdb9cc');
+
+  row(8, 11, '#151a2e', '#a8854a');
+  row(11, 89, '#111527', '#8c7040');
+
+  // Small, distant Eiffel Tower
+  const cx = Math.round(W * .68), t = Math.round(Math.min(46, GY * .24));
+  for (let y = 0; y < t; y++) {
+    const f = y / t;
+    const half = Math.round(t * (.01 + .23 * Math.pow(1 - f, 2.6)));
+    box(g, cx - half, GY - 6 - y, 1, 1, '#ffc04d');
+    box(g, cx + half, GY - 6 - y, 1, 1, '#ffc04d');
+    if (Math.abs(f - .22) < .025 || Math.abs(f - .45) < .02)
+      box(g, cx - half, GY - 6 - y, half * 2 + 1, 1, '#ffd98a');
+  }
+  box(g, cx, GY - 6 - t - 4, 1, 5, '#ffd98a');
+
+  for (let x = 6, i = 0; x < W; x += 19, i++) {
+    const h = 16 + (i * 7) % 11;
+    box(g, x, GY - h, 5, h, '#171b2e');
+    box(g, x + 2, GY - h - 3, 1, 3, '#171b2e');
+    for (let y = GY - h + 2; y < GY - 2; y += 3) box(g, x + 1 + (y % 2) * 2, y, 1, 1, '#e8b85c');
+  }
+  row(3, 23, '#1d2138', '#e8b85c');
+  row(5, 97, '#191d31', '#c79c52');
+  row(0, 41, '#262b45', '#ffd27a');
+}
+
+function launch(x = W * (.1 + Math.random() * .8), y = GY * (.08 + Math.random() * .38)) {
+  if (rockets.length < 7)
+    rockets.push({ x, y: GY, ty: y, c: pick() });
+}
+
+const halos = {};
+function halo(c) {   // made once per color, dithered to keep the pixel look
+  if (halos[c]) return halos[c];
+  const h = document.createElement('canvas'), N = 64;
+  h.width = h.height = N;
+  const g = h.getContext('2d');
+  const dither = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  for (let y = 0; y < N; y++)
+    for (let x = 0; x < N; x++) {
+      const d = Math.hypot(x - 31.5, y - 31.5) / 32;
+      const level = Math.floor(Math.max(0, 1 - d) ** 1.6 * 8 + dither[(y % 4) * 4 + x % 4] / 16);
+      if (level > 0) { g.globalAlpha = Math.min(1, level / 8); box(g, x, y, 1, 1, c); }
+    }
+  return halos[c] = h;
+}
+
+function pick() { return COLORS[Math.random() * COLORS.length | 0]; }
+
+function add(x, y, a, v, c, life, weight = 1) {
+  if (sparks.length < MAX * 2)
+    sparks.push({ x, y, px: x, py: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, c, life, weight });
+}
+
+function explode(r) {
+  const power = Math.min(W, GY) * (.35 + Math.random() * .2);
+  const type = Math.random() * 4 | 0, c2 = pick();
+  for (let i = 0; i < 72; i++) {
+    const a = i / 72 * Math.PI * 2, rnd = Math.sqrt(Math.random());
+    if (type === 0) add(r.x, r.ty, a, power * rnd, r.c, 1.2 + Math.random() * .6);          // full bloom
+    else if (type === 1) add(r.x, r.ty, a, power * (i % 2 ? 1 : .5), i % 2 ? r.c : c2, 1.5); // double ring
+    else if (type === 2) add(r.x, r.ty, a, power * .7 * rnd, '#ffc44d', 2.2 + Math.random(), .6); // golden willow
+    else add(r.x, r.ty, a, power * rnd, i % 3 ? r.c : '#ffffff', .8 + Math.random());        // crackle
+  }
+  const c = type === 2 ? '#ffc44d' : r.c;
+  glows.push({ x: r.x, y: r.ty, c, life: 1 });
+  
+}
+
+function frame(now) {
+  const real = Math.min((now - last) / 1000, .05), dt = real * SPEED;
+  last = now; time += dt;
+
+  ctx.globalAlpha = 1 - Math.pow(.78, real * 60);
+  box(ctx, 0, 0, W, GY, '#000');
+  ctx.globalAlpha = 1;
+  stars.forEach(([x, y], i) => box(ctx, x, y, 1, 1, Math.sin(time * 3 + i) > .6 ? '#ffffff' : '#454a66'));
+
+  if ((wait -= dt) <= 0) {
+    launch();
+    if (Math.random() < .2) { launch(); launch(); }   // small volley
+    wait = .45 + Math.random() * .6;
+  }
+
+  rockets = rockets.filter(r => {
+    r.y -= GY * .65 * dt;
+    r.x += Math.sin(r.y * .2) * .15;
+    box(ctx, r.x, r.y, 1, 2, '#ffffff');
+    box(ctx, r.x, r.y + 2, 1, 3, r.c);
+    if (r.y > r.ty) return true;
+    explode(r);
+    return false;
+  });
+
+  const drag = Math.pow(.25, dt);
+  sparks = sparks.filter(p => {
+    p.vx *= drag; p.vy = p.vy * drag + GY * .09 * p.weight * dt;
+    p.px = p.x; p.py = p.y;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    if ((p.life -= dt) <= 0 || p.y >= GY) return false;
+    if (p.life > .45 || Math.random() > .5) {
+      box(ctx, p.x, p.y, 1, 1, p.c);
+      box(ctx, p.px, p.py, 1, 1, p.c);
+    }
+    return true;
+  });
+
+  // Burst glow: a soft halo in the sky plus a warm haze on the horizon
+  ctx.globalCompositeOperation = 'lighter';
+  for (const g of glows) {
+    const R = Math.min(W, GY) * (.45 + (1 - g.life) * .2);   // spreads as it fades
+    ctx.globalAlpha = g.life * g.life * .09;
+    ctx.drawImage(halo(g.c), g.x - R, g.y - R, R * 2, R * 2);
+    ctx.globalAlpha = g.life * g.life * .07;
+    ctx.drawImage(halo(g.c), g.x - R * 1.6, GY - R * .5, R * 3.2, R);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+
+  ctx.drawImage(city, 0, 0);
+
+  // Eiffel Tower sparkle
+  const cx = W * .68, t = Math.min(46, GY * .24);
+  for (let i = 0; i < 4; i++) {
+    const f = Math.random(), half = t * (.01 + .23 * Math.pow(1 - f, 2.6));
+    box(ctx, cx + (Math.random() * 2 - 1) * half, GY - 6 - f * t, 1, 1, '#ffffff');
+  }
+
+  // Seine: deep blue water with broken, rippling reflections
+  for (let i = 0; i < WATER; i++)
+    box(ctx, 0, GY + i, W, 1, i < WATER / 3 ? '#07102a' : i < WATER * .66 ? '#050b1e' : '#030612');
+  const wave = i => Math.round(Math.sin(time * 3 + i * 1.3) * (1 + i / 10));
+
+  // City lights mirrored just below the bank
+  for (let i = 0; i < WATER; i++) {
+    ctx.globalAlpha = .5 * (1 - i / WATER);
+    ctx.drawImage(city, 0, GY - 1 - i, W, 1, wave(i), GY + i, W, 1);
+  }
+
+  // Wide column of colored light under each burst
+  glows = glows.filter(g => {
+    for (let i = 0; i < WATER; i += 2) {
+      const w = 4 + (Math.sin(i * 2.1 + time * 5) + 1) * (3 + i / 4);
+      ctx.globalAlpha = g.life * .55 * (1 - i / WATER * .7);
+      box(ctx, g.x - w / 2 + wave(i), GY + i, w, 1, g.c);
+    }
+    return (g.life -= dt * .7) > 0;
+  });
+
+  // Glints: every spark and rocket is mirrored by its height
+  for (const p of sparks.concat(rockets)) {
+    const i = Math.min(WATER - 1, (GY - p.y) / GY * WATER | 0);
+    ctx.globalAlpha = Math.min(.8, p.life ?? .8);
+    box(ctx, p.x + wave(i) - 1, GY + i, 3, 1, p.c);
+  }
+
+  // Moving ripples
+  ctx.globalAlpha = .25;
+  for (let i = 2; i < WATER; i += 3)
+    for (let x = (i * 13 + time * 8) % 23 - 23; x < W; x += 23) box(ctx, x, GY + i, 5, 1, '#3b5ca8');
+  ctx.globalAlpha = 1;
+  box(ctx, 0, GY, W, 1, '#2a3358');       // river bank edge
+  requestAnimationFrame(frame);
+}
+
+addEventListener('resize', resize);
+cv.addEventListener('pointerdown', e => launch(e.clientX / PX, e.clientY / PX));
+resize();
+requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+</script>
+</body>
+</html>
